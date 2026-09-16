@@ -26,7 +26,7 @@
 // Globals
 HINSTANCE dll_handle;
 
-bool show = true; // used to toggle menu
+bool show = false; // used to toggle menu
 bool Detach_ImGui = false;
 
 // Gets "ViceCity.exe" base module address
@@ -2237,6 +2237,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 		
 		if (ImGui::Begin("Grand Theft Auto: Vice City - The Definitive Edition (ImGui Trainer)", NULL, ImGuiWindowFlags_NoCollapse))
 		{
+			fontManager.PushContentTextColor();
 
 			const float scale = fontManager.GetScale();
 			if (ImGui::BeginTabBar("MyTabBar"))
@@ -2760,6 +2761,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 
 				ImGui::EndTabBar();
 			}
+			ImGui::PopStyleColor();
 			ImGui::PopStyleColor(appearanceStyleColorCount);
 			ImGui::End();
 		}
