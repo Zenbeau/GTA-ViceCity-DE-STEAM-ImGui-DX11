@@ -1,6 +1,6 @@
 //{{NO_DEPENDENCIES}}
 // Microsoft Visual C++ generated include file.
-// Used by GTA-ViceCity-STEAM-ImGui-DX11.rc
+// Used by GTA-ViceCity-DE-STEAM-ImGui-DX11.rc
 //
 #define IDR_WAVE1                       101
 #define IDR_WAVE2                       102

@@ -18,6 +18,8 @@
 #include <Windows.h>
 #include "globals.h"
 #include <mmsystem.h>  // for playing sounds
+#include "../ext/assets/Font.h"
+#include "appearance.h"
 #pragma comment(lib, "Winmm.lib")  // for playing sounds
 
 
@@ -1960,6 +1962,8 @@ void PlayToggleSound(bool toggle)
 		PlaySoundA(MAKEINTRESOURCEA(101), dll_handle, SND_RESOURCE | SND_ASYNC);
 }
 
+static FontManager fontManager(nameFont, nameFontSize);
+
 WEAPONS weapontogive = BRASS_KNUCKLES;
 VEHICLES vehicletospawn = LANDSTALKER;
 __declspec(align(32)) ImVec4 primary_color(0, 0, 0, 0);
@@ -2003,7 +2007,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 			oWndProc = (WNDPROC)SetWindowLongPtr(window, GWLP_WNDPROC, (LONG_PTR)WndProc);
 			ImGui::CreateContext();
 			ImGuiIO& io = ImGui::GetIO();
-			io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\SegoeUI.ttf", 35.f);
+			fontManager.LoadFont(io);
 			io.ConfigFlags = ImGuiConfigFlags_NoMouseCursorChange;
 
 			ImGui_ImplWin32_Init(window);
@@ -2214,6 +2218,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 		VehicleFly_Function();
 	}
 
+	fontManager.UpdateFont(ImGui::GetIO());
 	ImGui_ImplDX11_NewFrame();
 	ImGui_ImplWin32_NewFrame();
 	ImGui::NewFrame();
@@ -2226,36 +2231,14 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 		//ImGui::GetIO().WantCaptureMouse = true;
 		ImGui::SetNextWindowSize(ImVec2(900, 850),ImGuiCond_FirstUseEver);  // sets default window size (width, height)
 
-		ImGui::PushStyleColor(ImGuiCol_Text, ImColor(222, 0, 0).Value);  // push red
-		ImGui::PushStyleColor(ImGuiCol_TitleBgActive, ImColor(255, 255, 255, 180).Value);  // push transparent grey
-		ImGui::PushStyleColor(ImGuiCol_WindowBg, ImColor(0, 0, 0, 210).Value);  // push transparent black
-		ImGui::PushStyleColor(ImGuiCol_ResizeGrip, ImColor(133, 0, 0, 180).Value);  // push red
-		ImGui::PushStyleColor(ImGuiCol_ResizeGripActive, ImColor(60, 60, 60, 180).Value);  // push darker grey)
-		ImGui::PushStyleColor(ImGuiCol_ResizeGripHovered, ImColor(90, 90, 90, 180).Value);  // push lighter grey)
+		const int appearanceStyleColorCount = fontManager.PushStyleColors();
 		ImGuiStyle* style = &ImGui::GetStyle();
 		style->WindowTitleAlign = ImVec2(0.5, 0.5);
 		
 		if (ImGui::Begin("Grand Theft Auto: Vice City - The Definitive Edition (ImGui Trainer)", NULL, ImGuiWindowFlags_NoCollapse))
 		{
-			ImGui::PopStyleColor(6);
-			ImGui::PushStyleColor(ImGuiCol_Text, ImColor(255, 255, 255).Value);  // push white
-			ImGui::PushStyleColor(ImGuiCol_CheckMark, ImColor(222, 0, 0).Value);  // push red
-			ImGui::PushStyleColor(ImGuiCol_FrameBg, ImColor(80, 80, 80, 170).Value);  // push darker grey
-			ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImColor(40, 40, 40).Value);  // push darker grey
-			ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImColor(100, 100, 100).Value);  // push light grey
-			ImGui::PushStyleColor(ImGuiCol_SliderGrab, ImColor(133, 0, 0, 220).Value);  // push darker red
-			ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, ImColor(133, 0, 0, 255).Value);  // push red
-			ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, ImColor(133, 0, 0).Value);  // push red
-			ImGui::PushStyleColor(ImGuiCol_Tab, ImColor(70, 70, 70, 200).Value);  // push grey
-			ImGui::PushStyleColor(ImGuiCol_TabActive, ImColor(200, 0, 0, 180).Value);  // push red
-			ImGui::PushStyleColor(ImGuiCol_TabHovered, ImColor(133, 0, 0, 130).Value);  // push dark red
-			ImGui::PushStyleColor(ImGuiCol_Button, ImColor(60, 60, 60, 200).Value);  // push dark grey
-			ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImColor(200, 0, 0, 180).Value);  // push brighter red
-			ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImColor(90, 90, 90).Value);  // push lighter grey
-			ImGui::PushStyleColor(ImGuiCol_Header, ImColor(46, 46, 46, 200).Value);  // push grey
-			ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImColor(200, 0, 0, 180).Value);  // push red
-			ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImColor(133, 0, 0, 130).Value);  // push dark red
 
+			const float scale = fontManager.GetScale();
 			if (ImGui::BeginTabBar("MyTabBar"))
 			{
 				if (ImGui::BeginTabItem("Main"))
@@ -2273,7 +2256,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 						float health_value = *reinterpret_cast<float*>(health_ptr);
 						float armor_value = *reinterpret_cast<float*>(armor_ptr);
 
-						ImGui::SetNextItemWidth(80.0f); // Set the width to 80 pixels
+						ImGui::SetNextItemWidth(80.0f * scale); // Set the width to 80 pixels
 						if (ImGui::InputFloat("Health", &health_value, 0.0f, 0.0f, "%.0f", ImGuiInputTextFlags_EnterReturnsTrue))
 						{
 							// The value has changed; update the memory
@@ -2282,7 +2265,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 							PlaySoundA(MAKEINTRESOURCEA(102), dll_handle, SND_RESOURCE | SND_ASYNC);
 						}
 
-						ImGui::SetNextItemWidth(80.0f);
+						ImGui::SetNextItemWidth(80.0f * scale);
 						if (ImGui::InputFloat("Armor", &armor_value, 0.0f, 0.0f, "%.0f", ImGuiInputTextFlags_EnterReturnsTrue))
 						{
 							// The value has changed; update the memory
@@ -2328,7 +2311,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 						//int wantedLevel = *reinterpret_cast<int*>(wanted_level_ptr);
 
 						ImGui::SameLine();
-						ImGui::SetNextItemWidth(300.0f); // Set the width to 300 pixels
+						ImGui::SetNextItemWidth(300.0f * scale); // Set the width to 300 pixels
 						if (ImGui::SliderInt("##WantedLevel", (int*)(wanted_level_ptr), 0, 6))
 						{
 							Set_Wanted(*(int*)(wanted_level_ptr));
@@ -2354,14 +2337,14 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 					HelpMarker("F6: Increase Time\nF7: Reverse Time\nDon't recommend going higher than 23 hours or lower than 0 hours.");
 					if (time_Flag)
 					{
-						if (ImGui::Button("+", ImVec2(130, 50)))
+						if (ImGui::Button("+", ImVec2(130.0f * scale, 50.0f * scale)))
 						{
 							increase_Time_Of_Day();
 
 							PlaySoundA(MAKEINTRESOURCEA(102), dll_handle, SND_RESOURCE | SND_ASYNC);
 						}
 						ImGui::SameLine();
-						if (ImGui::Button("-", ImVec2(130, 50)))
+						if (ImGui::Button("-", ImVec2(130.0f * scale, 50.0f * scale)))
 						{
 							decrease_Time_Of_Day();
 
@@ -2373,7 +2356,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 					if (money_ptr)
 					{
 						int step{ 10000 };
-						ImGui::SetNextItemWidth(300.0f); // Set the width to 300 pixels
+						ImGui::SetNextItemWidth(300.0f * scale); // Set the width to 300 pixels
 						if (ImGui::InputScalar("Money", ImGuiDataType_S32, money_ptr, &step, nullptr, nullptr, ImGuiInputTextFlags_EnterReturnsTrue))
 						{
 							PlaySoundA(MAKEINTRESOURCEA(102), dll_handle, SND_RESOURCE | SND_ASYNC);
@@ -2386,7 +2369,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 
 					ImGui::Text("Change Weather  ");
 					ImGui::SameLine();
-					ImGui::SetNextItemWidth(270.0f);
+					ImGui::SetNextItemWidth(270.0f * scale);
 					if (ImGui::Combo("Select an option", &selectedItem3, items3, IM_ARRAYSIZE(items3)))
 					{
 						Change_Weather(selectedItem3);
@@ -2414,7 +2397,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 						"Rocket Launcher", "Flame Thrower", "M60", "Minigun", "N/A", "N/A", "Camera" };
 					static int selectedWeapon = 0; // Index of the selected item
 					
-					ImGui::SetNextItemWidth(450.0f);
+					ImGui::SetNextItemWidth(450.0f * scale);
 					if (ImGui::BeginCombo("Select an option", items2[selectedWeapon]))
 					{
 						bool is_selected = false;
@@ -2548,17 +2531,17 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 							float* playerX_ptr = reinterpret_cast<float*>(playerObj + 0x38);
 							float* playerY_ptr = reinterpret_cast<float*>(playerObj + 0x3C);
 							float* playerZ_ptr = reinterpret_cast<float*>(playerObj + 0x40);
-							ImGui::SetNextItemWidth(150.0f);
+							ImGui::SetNextItemWidth(150.0f * scale);
 							if (ImGui::InputFloat("Player X", playerX_ptr, 0.0f, 0.0f, "%.2f", ImGuiInputTextFlags_EnterReturnsTrue))
 							{
 								PlaySoundA(MAKEINTRESOURCEA(102), dll_handle, SND_RESOURCE | SND_ASYNC);
 							}
-							ImGui::SetNextItemWidth(150.0f);
+							ImGui::SetNextItemWidth(150.0f * scale);
 							if (ImGui::InputFloat("Player Y", playerY_ptr, 0.0f, 0.0f, "%.2f", ImGuiInputTextFlags_EnterReturnsTrue))
 							{
 								PlaySoundA(MAKEINTRESOURCEA(102), dll_handle, SND_RESOURCE | SND_ASYNC);
 							}
-							ImGui::SetNextItemWidth(150.0f);
+							ImGui::SetNextItemWidth(150.0f * scale);
 							if (ImGui::InputFloat("Player Z", playerZ_ptr, 0.0f, 0.0f, "%.2f", ImGuiInputTextFlags_EnterReturnsTrue))
 							{
 								PlaySoundA(MAKEINTRESOURCEA(102), dll_handle, SND_RESOURCE | SND_ASYNC);
@@ -2574,11 +2557,11 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 								float* waypointX_ptr = reinterpret_cast<float*>(waypointBase + 0x05244C8C);
 								float* waypointY_ptr = reinterpret_cast<float*>(waypointBase + 0x05244C90);
 								float* waypointZ_ptr = reinterpret_cast<float*>(waypointBase + 0x05244C94);
-								ImGui::SetNextItemWidth(150.0f);
+								ImGui::SetNextItemWidth(150.0f * scale);
 								ImGui::InputFloat("Waypoint X", waypointX_ptr, 0.0f, 0.0f, "%.2f", ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_ReadOnly);
-								ImGui::SetNextItemWidth(150.0f);
+								ImGui::SetNextItemWidth(150.0f * scale);
 								ImGui::InputFloat("Waypoint Y", waypointY_ptr, 0.0f, 0.0f, "%.2f", ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_ReadOnly);
-								ImGui::SetNextItemWidth(150.0f);
+								ImGui::SetNextItemWidth(150.0f * scale);
 								ImGui::InputFloat("Waypoint Z", waypointZ_ptr, 0.0f, 0.0f, "%.2f", ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_ReadOnly);
 							}
 						}
@@ -2657,7 +2640,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 						PlayToggleSound(vehicleHP_flag);
 					}
 					ImGui::SameLine();
-					ImGui::SetNextItemWidth(90.0f);
+					ImGui::SetNextItemWidth(90.0f * scale);
 					if (vehicleHP_ptr)
 					{
 						if (ImGui::InputFloat("##VehicleHP", (float*)vehicleHP_ptr, 0.0f, 0.0f, "%.0f", ImGuiInputTextFlags_EnterReturnsTrue))
@@ -2683,7 +2666,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 
 					ImGui::Text("Vehicle Color Changer  ");
 					ImGui::SameLine();
-					ImGui::SetNextItemWidth(230.0f);
+					ImGui::SetNextItemWidth(230.0f * scale);
 					if (ImGui::Combo("Select an option", &selectedItem, items, IM_ARRAYSIZE(items)))
 					{
 						selected_veh_color = selectedItem;
@@ -2729,11 +2712,11 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 										
 					static ImGuiTextFilter filter;
 										
-					ImGui::SetNextItemWidth(350.0f);
+					ImGui::SetNextItemWidth(350.0f * scale);
 					if (ImGui::BeginCombo("Select an option", items4[selectedItem4]))
 					{
 						//ImGui::SameLine();
-						ImGui::SetNextItemWidth(350.0f);
+						ImGui::SetNextItemWidth(350.0f * scale);
 						ImGui::InputText("Search Vehicle", filter.InputBuf, IM_ARRAYSIZE(filter.InputBuf));
 						filter.Build();
 						for (int n = 0; n < IM_ARRAYSIZE(items4); n++)
@@ -2768,9 +2751,16 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 					ImGui::Text("Trainer by Zenbeau & seifmagdi.\nSpecial thanks to seifmagdi for his continuous support.");
 					ImGui::EndTabItem();
 				}*/
+				if (ImGui::BeginTabItem("Misc"))
+				{
+					fontManager.FontCombo(dll_handle);
+					fontManager.ColorControls(dll_handle);
+					ImGui::EndTabItem();
+				}
+
 				ImGui::EndTabBar();
 			}
-			ImGui::PopStyleColor(17);
+			ImGui::PopStyleColor(appearanceStyleColorCount);
 			ImGui::End();
 		}
 	}
@@ -2905,6 +2895,7 @@ DWORD __stdcall EjectThread(LPVOID lpParameter)
 
 void Shutdown()
 {
+	fontManager.SaveConfiguration();
 	// Cleanup
 	if (MH_DisableHook(MH_ALL_HOOKS) != MH_OK) {
 		return;

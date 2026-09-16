@@ -80,6 +80,12 @@
     <ClInclude Include="resource.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\appearance.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="ext\assets\Font.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <MASM Include="src\Godmode.asm">
@@ -117,16 +123,16 @@
     </MASM>
   </ItemGroup>
   <ItemGroup>
-    <ResourceCompile Include="GTA-ViceCity-STEAM-ImGui-DX11.rc">
-      <Filter>Resource Files</Filter>
-    </ResourceCompile>
-  </ItemGroup>
-  <ItemGroup>
     <Media Include="ext\assets\cheat_off.wav">
       <Filter>Resource Files</Filter>
     </Media>
     <Media Include="ext\assets\cheat_on.wav">
       <Filter>Resource Files</Filter>
     </Media>
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="GTA-ViceCity-DE-STEAM-ImGui-DX11.rc">
+      <Filter>Resource Files</Filter>
+    </ResourceCompile>
   </ItemGroup>
 </Project>
