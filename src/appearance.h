@@ -88,12 +88,12 @@ public:
             PlaySoundA(MAKEINTRESOURCEA(102), dllHandle, SND_RESOURCE | SND_ASYNC);
         }
         if (ImGui::Button("Restore Original Color Scheme", ImVec2(width * 2.0f + spacing, 0.0f))) {
-accentColor = originalAccentColor;
-textColor = originalTextColor;
-darkNeutralColor = originalDarkNeutralColor;
-hoverNeutralColor = originalHoverNeutralColor;
-windowBackgroundColor = originalWindowBackgroundColor;
-menuTransparency = originalMenuTransparency;
+            accentColor = originalAccentColor;
+            textColor = originalTextColor;
+            darkNeutralColor = originalDarkNeutralColor;
+            hoverNeutralColor = originalHoverNeutralColor;
+            windowBackgroundColor = originalWindowBackgroundColor;
+            menuTransparency = originalMenuTransparency;
             saveSettings = true;
             PlaySoundA(MAKEINTRESOURCEA(102), dllHandle, SND_RESOURCE | SND_ASYNC);
         }
