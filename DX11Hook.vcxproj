@@ -175,6 +175,7 @@
     <ClCompile Include="src\Main.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="src\TrainerLog.h" />
     <ClInclude Include="ext\assets\Font.h" />
     <ClInclude Include="resource.h" />
     <ClInclude Include="src\appearance.h" />
