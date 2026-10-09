@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdarg>
 #include "../ext/MinHook/MinHook.h"
+#include "TrainerLog.h"
 #pragma comment(lib, "dxguid.lib")
 
 // Include from the menu's translation unit only. All hooks belong to this DLL,
@@ -28,8 +29,6 @@ namespace TrainerInputCapture
         static RECT savedClip{};
         static bool savedClipValid = false;
         static std::atomic<LONG> frozenCursorX{ 0 }, frozenCursorY{ 0 };
-        static FILE* inputLog = nullptr;
-        static SRWLOCK logLock = SRWLOCK_INIT;
         static SRWLOCK deviceLock = SRWLOCK_INIT;
         static IDirectInputDevice8W* releasedDevices[32]{};
         static unsigned releasedDeviceCount = 0;
@@ -60,14 +59,14 @@ namespace TrainerInputCapture
 
         static void Log(const char* format, ...)
         {
-            char message[768];
+            TrainerLog::PreserveLastError preserve;
+            char message[768]{};
             va_list args;
             va_start(args, format);
             vsnprintf(message, sizeof(message), format, args);
             va_end(args);
-            AcquireSRWLockExclusive(&logLock);
-            if (inputLog) { fprintf(inputLog, "%s\n", message); fflush(inputLog); }
-            ReleaseSRWLockExclusive(&logLock);
+            TrainerLog::Write("Input: %s", message);
+            TrainerLog::Flush();
             OutputDebugStringA(message);
         }
 
@@ -83,10 +82,10 @@ namespace TrainerInputCapture
             if (!target) return true; // Optional export/library is unavailable.
             if (HasTarget(target)) return true; // A/W interfaces and forwarded exports can share code.
             const MH_STATUS create = MH_CreateHook(target, detour, original);
-            if (create != MH_OK) { Log("Hook %s at %p: create failed (%d)", name, target, int(create)); return false; }
+            if (create != MH_OK) { Log("Hook %s: create failed (%d)", name, int(create)); return false; }
             targets[targetCount++] = target;
             const MH_STATUS enable = MH_EnableHook(target);
-            Log("Hook %s at %p: %s (%d)", name, target, enable == MH_OK ? "enabled" : "enable failed", int(enable));
+            Log("Hook %s: %s (%d)", name, enable == MH_OK ? "enabled" : "enable failed", int(enable));
             return enable == MH_OK;
         }
 
@@ -359,6 +358,19 @@ namespace TrainerInputCapture
         }
     }
 
+    // Read unfiltered controller input even when game input is captured for the menu.
+    static bool ReadControllerState(XINPUT_STATE& state)
+    {
+        ZeroMemory(&state, sizeof(state));
+        for (unsigned i = 0; i < 12; i += 2)
+        {
+            if (!originalState[i]) continue;
+            Bypass bypass;
+            if (originalState[i](0, &state) == ERROR_SUCCESS) return true;
+        }
+        return false;
+    }
+
     static void EnsureInstalled(bool captureKeyboardMouse)
     {
         if (attempted) return;
@@ -371,17 +383,6 @@ namespace TrainerInputCapture
         const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(owner);
         const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(trainerBegin + dos->e_lfanew);
         trainerEnd = trainerBegin + nt->OptionalHeader.SizeOfImage;
-        wchar_t logPath[32768];
-        if (GetModuleFileNameW(owner, logPath, 32768))
-        {
-            wchar_t* dot = wcsrchr(logPath, L'.');
-            if (dot) *dot = L'\0';
-            if (wcslen(logPath) + 11 < 32768)
-            {
-                wcscat_s(logPath, L".input.log");
-                _wfopen_s(&inputLog, logPath, L"a");
-            }
-        }
         const MH_STATUS status = MH_Initialize();
         if (status != MH_OK && status != MH_ERROR_ALREADY_INITIALIZED) { Log("Input capture: MinHook initialize failed (%d)", int(status)); return; }
         ownsMinHookInitialization = status == MH_OK;
@@ -465,8 +466,6 @@ namespace TrainerInputCapture
         Update(false, gameWindow);
         RemoveHooks();
         if (ownsMinHookInitialization) { MH_Uninitialize(); ownsMinHookInitialization = false; }
-        AcquireSRWLockExclusive(&logLock);
-        if (inputLog) { fclose(inputLog); inputLog = nullptr; }
-        ReleaseSRWLockExclusive(&logLock);
+        TrainerLog::Flush();
     }
 }

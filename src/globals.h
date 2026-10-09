@@ -35,8 +35,9 @@ extern "C"
     extern uintptr_t Rampage_Coords;
     extern uintptr_t PSafehouse_Coords;
     extern uintptr_t PAsset_Coords;
-    // Freeze Rotation (top of function) hook
-    extern bool rotation_Flag;
+    // Automatic Vehicle Fly rotation hook
+    extern bool vFly_Flag;
+    extern bool controllerVehicleFlyActive;
     extern uintptr_t JumpBack7;
     extern uintptr_t conditionaljumpD;
     // get Waypoints
@@ -62,7 +63,7 @@ extern "C"
     void OrderStuff();
     void AlwaysOnBike();
     void Repair_Car();
-    void FreezeRotation();
+    void VehicleFlyRotation();
 }
 
 

@@ -22,6 +22,9 @@
     <Filter Include="Assets">
       <UniqueIdentifier>{F496CFDF-EBE9-5E9D-AF66-B07E38551502}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Source Files\asm">
+      <UniqueIdentifier>{76193812-C183-454C-AD27-71378D61E899}</UniqueIdentifier>
+    </Filter>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="ext\ImGui\imgui.cpp">
@@ -103,38 +106,38 @@
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
-    <MASM Include="src\AlwaysOnBike.asm">
-      <Filter>Source Files</Filter>
+    <MASM Include="src\asm\AlwaysOnBike.asm">
+      <Filter>Source Files\asm</Filter>
     </MASM>
-    <MASM Include="src\FreeCursor.asm">
-      <Filter>Source Files</Filter>
+    <MASM Include="src\asm\FreeCursor.asm">
+      <Filter>Source Files\asm</Filter>
     </MASM>
-    <MASM Include="src\getWaypoints.asm">
-      <Filter>Source Files</Filter>
+    <MASM Include="src\asm\getWaypoints.asm">
+      <Filter>Source Files\asm</Filter>
     </MASM>
-    <MASM Include="src\Godmode.asm">
-      <Filter>Source Files</Filter>
+    <MASM Include="src\asm\Godmode.asm">
+      <Filter>Source Files\asm</Filter>
     </MASM>
-    <MASM Include="src\InfiniteAmmo.asm">
-      <Filter>Source Files</Filter>
+    <MASM Include="src\asm\InfiniteAmmo.asm">
+      <Filter>Source Files\asm</Filter>
     </MASM>
-    <MASM Include="src\MainThread3.asm">
-      <Filter>Source Files</Filter>
+    <MASM Include="src\asm\MainThread3.asm">
+      <Filter>Source Files\asm</Filter>
     </MASM>
-    <MASM Include="src\MissionTimer.asm">
-      <Filter>Source Files</Filter>
+    <MASM Include="src\asm\MissionTimer.asm">
+      <Filter>Source Files\asm</Filter>
     </MASM>
-    <MASM Include="src\OneHitKill.asm">
-      <Filter>Source Files</Filter>
+    <MASM Include="src\asm\OneHitKill.asm">
+      <Filter>Source Files\asm</Filter>
     </MASM>
-    <MASM Include="src\PickupCoords.asm">
-      <Filter>Source Files</Filter>
+    <MASM Include="src\asm\PickupCoords.asm">
+      <Filter>Source Files\asm</Filter>
     </MASM>
-    <MASM Include="src\wanted1.asm">
-      <Filter>Source Files</Filter>
+    <MASM Include="src\asm\wanted1.asm">
+      <Filter>Source Files\asm</Filter>
     </MASM>
-    <MASM Include="src\XYZ_Rotation.asm">
-      <Filter>Source Files</Filter>
+    <MASM Include="src\asm\XYZ_Rotation.asm">
+      <Filter>Source Files\asm</Filter>
     </MASM>
   </ItemGroup>
   <ItemGroup>
