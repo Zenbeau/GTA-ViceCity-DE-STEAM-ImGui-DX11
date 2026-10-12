@@ -21,6 +21,7 @@ namespace TrainerInputCapture
     namespace
     {
         static std::atomic<bool> menuOpen{ false };
+        static std::atomic<bool> shuttingDown{ false };
         static std::atomic<unsigned> callbacks{ 0 };
         static thread_local unsigned bypassDepth = 0;
         static uintptr_t trainerBegin = 0, trainerEnd = 0;
@@ -53,7 +54,8 @@ namespace TrainerInputCapture
         static bool ShouldBlock(const void* caller)
         {
             const uintptr_t address = reinterpret_cast<uintptr_t>(caller);
-            return menuOpen.load(std::memory_order_acquire) && !bypassDepth &&
+            return !shuttingDown.load(std::memory_order_acquire) &&
+                menuOpen.load(std::memory_order_acquire) && !bypassDepth &&
                 !(address >= trainerBegin && address < trainerEnd);
         }
 
@@ -373,7 +375,7 @@ namespace TrainerInputCapture
 
     static void EnsureInstalled(bool captureKeyboardMouse)
     {
-        if (attempted) return;
+        if (attempted || shuttingDown.load(std::memory_order_acquire)) return;
         attempted = true;
         fullCapture = captureKeyboardMouse;
         HMODULE owner = nullptr;
@@ -412,6 +414,7 @@ namespace TrainerInputCapture
 
     static void Update(bool open, HWND window)
     {
+        if (shuttingDown.load(std::memory_order_acquire)) open = false;
         gameWindow = window;
         if (!installed) return;
         const bool previous = menuOpen.load(std::memory_order_acquire);
@@ -447,6 +450,7 @@ namespace TrainerInputCapture
 
     static bool FilterWindowMessage(bool open, HWND window, UINT message, WPARAM wParam, LPARAM lParam, LRESULT& result)
     {
+        if (shuttingDown.load(std::memory_order_acquire)) return false;
         Update(open, window);
         if (!open) return false;
         if ((message >= WM_KEYFIRST && message <= WM_KEYLAST) || message == WM_UNICHAR ||
@@ -463,8 +467,12 @@ namespace TrainerInputCapture
 
     static void Shutdown()
     {
+        if (shuttingDown.exchange(true, std::memory_order_acq_rel)) return;
         Update(false, gameWindow);
         RemoveHooks();
+        // A callback already in flight can suspend a device after Update
+        // resumed it. Restore again after RemoveHooks drains all callbacks.
+        ResumeDevices();
         if (ownsMinHookInitialization) { MH_Uninitialize(); ownsMinHookInitialization = false; }
         TrainerLog::Flush();
     }

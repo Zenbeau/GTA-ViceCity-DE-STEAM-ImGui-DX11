@@ -1,9 +1,12 @@
 #pragma once
 #include <cstdint>
+#include <atomic>
+#include <Windows.h>
 
 extern "C"
 {
     extern uintptr_t moduleBase;
+
     // Godmode
     extern bool Godmode_flag;
     extern uintptr_t JumpBack0;
@@ -36,10 +39,6 @@ extern "C"
     extern uintptr_t PSafehouse_Coords;
     extern uintptr_t PAsset_Coords;
     // Automatic Vehicle Fly rotation hook
-    extern bool vFly_Flag;
-    extern bool controllerVehicleFlyActive;
-    extern uintptr_t JumpBack7;
-    extern uintptr_t conditionaljumpD;
     // get Waypoints
     //extern bool waypoints_flag;
     extern uintptr_t waypointBase;
@@ -63,12 +62,13 @@ extern "C"
     void OrderStuff();
     void AlwaysOnBike();
     void Repair_Car();
-    void VehicleFlyRotation();
 }
 
+// Shared trainer state and player lookup defined in Main.cpp.
+extern HWND window;
+extern std::atomic<bool> Detach_ImGui;
+uintptr_t Get_Player_Object2();
 
 
-
-
-
-
+// Disables cheat shortcuts and movement controls, preserving menu/unload access.
+extern std::atomic<bool> disableAllHotkeys;

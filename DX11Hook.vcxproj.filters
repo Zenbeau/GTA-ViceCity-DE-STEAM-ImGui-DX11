@@ -48,6 +48,9 @@
     <ClCompile Include="ext\ImGui\imgui_widgets.cpp">
       <Filter>ImGui</Filter>
     </ClCompile>
+    <ClCompile Include="src\Flight.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\Main.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -63,6 +66,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\appearance.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\Flight.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\globals.h">
@@ -99,6 +105,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\TrainerInputCapture.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\TrainerWindowHook.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="ext\assets\stb_image.h">
@@ -152,5 +161,8 @@
     <ResourceCompile Include="GTA-ViceCity-DE-STEAM-ImGui-DX11.rc">
       <Filter>Resource Files</Filter>
     </ResourceCompile>
+  </ItemGroup>
+<ItemGroup>
+    <ClInclude Include="src\TrainerMenuInput.h"><Filter>Header Files</Filter></ClInclude>
   </ItemGroup>
 </Project>

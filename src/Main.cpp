@@ -1,3 +1,7 @@
+#include "TrainerRenderGate.h"
+#define TRAINER_MENU_INPUT_IMPLEMENTATION
+#include "TrainerMenuInput.h"
+#include "TrainerWindowHook.h"
 #define WIN32_LEAN_AND_MEAN
 #include "TrainerLog.h"
 #include "TrainerNavigation.h"
@@ -15,21 +19,45 @@
 #include <d3d11.h>
 #pragma comment(lib, "d3d11.lib")
 
+#include <cmath>
 #include <iostream>
 #include <vector>
 #include <cstdint>
-#include <cmath>
 #include <atomic>
 #include "TrainerInputCapture.h"
 #include <Windows.h>
 #include "globals.h"
+#include "Flight.h"
 #include <mmsystem.h>  // for playing sounds
 #include "../ext/assets/Font.h"
 #include "appearance.h"
 #pragma comment(lib, "Winmm.lib")  // for playing sounds
 
 
+namespace TrainerInputCapture
+{
+    bool ReadFlightControllerState(XINPUT_STATE& state)
+    {
+        return ReadControllerState(state);
+    }
+}
+
+// Keep coordinate edits separate from game memory until Enter confirms them.
+static bool InputCoordinateOnEnter(const char* label, float* coordinate)
+{
+    if (!coordinate) return false;
+    float editedValue = *coordinate;
+    if (!ImGui::InputFloat(label, &editedValue, 0.0f, 0.0f, "%.2f",
+        ImGuiInputTextFlags_EnterReturnsTrue) || !std::isfinite(editedValue))
+        return false;
+    *coordinate = editedValue;
+    return true;
+}
+
 // Globals
+std::atomic<bool> disableAllHotkeys{ false };
+static std::atomic<bool> deactivateAllCheatsRequested{ false };
+
 HINSTANCE dll_handle;
 
 bool show = false; // used to toggle menu
@@ -82,15 +110,6 @@ static float vehicleHP{ 1000 };
 // Repair Vehicle
 bool vehicle_flag{};
 
-// Independent horizontal movement and vertical flight; each pair shares one modifier.
-bool pSpeed_Flag = false;
-bool pFly_Flag = false;
-float playerSpeed{ 0.55f };
-bool vSpeed_Flag = false;
-bool vFly_Flag = false;
-bool controllerVehicleFlyActive = false;
-float vehicleSpeed{ 0.60f };
-
 // Automatic Vehicle Fly rotation hook
 uintptr_t JumpBack7{};
 uintptr_t conditionaljumpD{ moduleBase + 0x10B8CD1 };
@@ -123,15 +142,24 @@ uintptr_t JumpBack10{};
 uintptr_t conditionaljumpF{ moduleBase + 0x11BDC63 };
 
 // Function for access rights to a specific memory with specific length ... setting bytes / hook/inject
+// Capture the actual installed bytes so unload restores this game build exactly.
+struct ManualHookSnapshot { void* address; size_t length; BYTE bytes[64]; };
+static ManualHookSnapshot manualHookSnapshots[32]{};
+static unsigned manualHookSnapshotCount = 0;
+
 bool Far_Hook(void* hookAddress, void* functionA, size_t len)
 {
-	if (len < 14)
+	if (len < 14 || len > 64 || manualHookSnapshotCount >= 32)
 	{
 		return false;
 	}
 
 	DWORD protection;
-	TRAINER_LOG_WIN32("VirtualProtect", VirtualProtect(hookAddress, len, PAGE_EXECUTE_READWRITE, &protection));
+	if (!VirtualProtect(hookAddress, len, PAGE_EXECUTE_READWRITE, &protection)) return false;
+    auto& snapshot = manualHookSnapshots[manualHookSnapshotCount++];
+    snapshot.address = hookAddress;
+    snapshot.length = len;
+    memcpy(snapshot.bytes, hookAddress, len);
 
 	memset(hookAddress, 0x00, len);
 
@@ -148,16 +176,25 @@ bool Far_Hook(void* hookAddress, void* functionA, size_t len)
 	DWORD temp;
 	TRAINER_LOG_WIN32("VirtualProtect", VirtualProtect(hookAddress, len, protection, &temp));
 
+	FlushInstructionCache(GetCurrentProcess(), hookAddress, len);
 	return true;
 }
 
 // Function for restoring bytes back 
 void setmemory_back(void* AddressHere, BYTE* value, unsigned int Length)
 {
+    for (unsigned i = 0; i < manualHookSnapshotCount; ++i)
+        if (manualHookSnapshots[i].address == AddressHere)
+        {
+            value = manualHookSnapshots[i].bytes;
+            Length = static_cast<unsigned int>(manualHookSnapshots[i].length);
+            break;
+        }
 	DWORD Protector;
-	TRAINER_LOG_WIN32("VirtualProtect", VirtualProtect(AddressHere, Length, PAGE_EXECUTE_READWRITE, &Protector));
+	if (!VirtualProtect(AddressHere, Length, PAGE_EXECUTE_READWRITE, &Protector)) return;
 
-	memcpy(AddressHere, value, Length); // No need to cast value to BYTE*
+	memcpy(AddressHere, value, Length);
+	FlushInstructionCache(GetCurrentProcess(), AddressHere, Length); // No need to cast value to BYTE*
 
 	DWORD Temporary;
 	TRAINER_LOG_WIN32("VirtualProtect", VirtualProtect(AddressHere, Length, Protector, &Temporary));
@@ -181,482 +218,6 @@ namespace mem
 		}
 		return address;
 	}
-}
-
-uintptr_t Get_Player_Object2();
-
-extern HWND window;
-
-struct FlyControllerInput
-{
-	float stickX = 0.0f;
-	float stickY = 0.0f;
-	bool move = false;
-	bool connected = false;
-	bool ascend = false;
-	bool descend = false;
-};
-
-static FlyControllerInput GetFlyControllerInput()
-{
-	FlyControllerInput input;
-	if (show || GetForegroundWindow() != window)
-		return input;
-
-	XINPUT_STATE state{};
-	if (!TrainerInputCapture::ReadControllerState(state))
-		return input;
-
-	const XINPUT_GAMEPAD& pad = state.Gamepad;
-	input.connected = true;
-	input.move = (pad.wButtons & XINPUT_GAMEPAD_A) != 0;
-	input.ascend = (pad.wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0;
-	input.descend = (pad.wButtons & XINPUT_GAMEPAD_DPAD_DOWN) != 0;
-
-	const float x = static_cast<float>(pad.sThumbLX);
-	const float y = static_cast<float>(pad.sThumbLY);
-	const float magnitude = std::sqrt(x * x + y * y);
-	if (magnitude > XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE)
-	{
-		const float amount = (magnitude - XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE) /
-			(32767.0f - XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE);
-		const float scale = (amount < 1.0f ? amount : 1.0f) / magnitude;
-		input.stickX = x * scale;
-		input.stickY = y * scale;
-	}
-	return input;
-}
-
-// Flight commands are applied on the game thread. Positions are moved only by
-// the native physics/collision solver, never by Fly writing matrix coordinates.
-struct FlightGravityState
-{
-	uintptr_t entity = 0; // Registered engine reference: cleared on destruction.
-	bool originallyEnabled = false;
-};
-
-static FlightGravityState playerFlightGravity, vehicleFlightGravity;
-static std::atomic<bool> flightCleanupComplete{ false };
-
-static uintptr_t GetOccupiedPlayerVehicle()
-{
-	const uintptr_t player = Get_Player_Object2();
-	// Verified in CPlayerPed_ProcessControl (+1150FF0). The vehicle pointer
-	// alone remains populated after exiting; bInVehicle must also be checked.
-	return player && *(BYTE*)(player + 0x558) ?
-		*(uintptr_t*)(player + 0x550) : 0;
-}
-
-static void ReleaseFlightGravity(FlightGravityState& state)
-{
-	if (state.entity)
-	{
-		BYTE& flags = *(BYTE*)(state.entity + 0x1DA);
-		flags = (flags & ~2u) | (state.originallyEnabled ? 2u : 0u);
-		*(float*)(state.entity + 0x104) = 0.0f;
-		if (state.originallyEnabled && (*(DWORD*)(state.entity + 0x6C) & 7) == 2)
-		{
-			// Vice City can put a motionless hovering automobile to sleep.
-			// CAutomobile_ProcessControl (+11AD080) then skips gravity until
-			// its sleep counter is reset; restoring bApplyGravity alone is insufficient.
-			*(BYTE*)(state.entity + 0x179) = 0;
-			*(DWORD*)(state.entity + 0x6C) &= ~0x400u; // bIsStatic; keep collision enabled.
-			if (!*(uintptr_t*)(state.entity + 0x170))
-			{
-				using AddToMovingList = void(__fastcall*)(uintptr_t);
-				reinterpret_cast<AddToMovingList>(moduleBase + 0x10B7060)(state.entity);
-			}
-		}
-		using CleanReference = void(__fastcall*)(uintptr_t, uintptr_t*);
-		reinterpret_cast<CleanReference>(moduleBase + 0x10CC040)(state.entity, &state.entity);
-	}
-	state = {};
-}
-
-static bool HoldFlightGravity(FlightGravityState& state, uintptr_t entity)
-{
-	if (state.entity != entity)
-	{
-		ReleaseFlightGravity(state);
-		state.entity = entity;
-		state.originallyEnabled = (*(BYTE*)(entity + 0x1DA) & 2) != 0;
-		using RegisterReference = void(__fastcall*)(uintptr_t, uintptr_t*, bool);
-		reinterpret_cast<RegisterReference>(moduleBase + 0x10CBFE0)(entity, &state.entity, false);
-		// RegisterReference can fail if the game's reference pool is full.
-		// In that case leave gravity intact and retain no unregistered pointer.
-		bool registered = false;
-		uintptr_t node = *(uintptr_t*)(entity + 0x80);
-		for (int count = 0; node && count < 1024; ++count)
-		{
-			if (*(uintptr_t*)(node + 8) == reinterpret_cast<uintptr_t>(&state.entity))
-			{
-				registered = true;
-				break;
-			}
-			node = *(uintptr_t*)node;
-		}
-		if (!registered)
-		{
-			state = {};
-			return false;
-		}
-	}
-	// Only bApplyGravity changes. Collision, collision forces and world
-	// registration remain enabled. Verified in CPhysical_ProcessControl.
-	*(BYTE*)(entity + 0x1DA) &= ~2u;
-	return true;
-}
-
-static float GetFlightSpeed(float speed)
-{
-	if (GetAsyncKeyState('T') & 0x8000) speed *= 2.0f;
-	else if (GetAsyncKeyState('G') & 0x8000) speed *= 0.5f;
-	return speed;
-}
-
-static void GetFlightCameraHeading(float& x, float& y)
-{
-	x = *(float*)(moduleBase + 0x4E2A204);
-	y = -*(float*)(moduleBase + 0x4E2A200);
-	const float length = std::sqrt(x * x + y * y);
-	if (std::isfinite(length) && length > 0.0001f)
-	{
-		x /= length;
-		y /= length;
-	}
-	else
-	{
-		x = 0.0f;
-		y = 1.0f;
-	}
-}
-
-static void SetFlightHorizontalVelocity(uintptr_t entity, float speed, float x, float y)
-{
-	const float length = std::sqrt(x * x + y * y);
-	if (!std::isfinite(length)) return;
-	// Combining keyboard and controller must not bypass the velocity bound.
-	const float scale = length > 1.0f ? speed / length : speed;
-	*(float*)(entity + 0xFC) = x * scale;
-	*(float*)(entity + 0x100) = y * scale;
-}
-
-static void SetLevelVehicleHeading(uintptr_t matrix, float forwardX, float forwardY);
-static uintptr_t playerFlightMovementEntity = 0;
-static bool playerFlightMovementApplied = false;
-
-static bool TraceFlightGround(uintptr_t entity, const float* origin, float endZ, void* contact)
-{
-	float end[3] = { origin[0], origin[1], endZ };
-	uintptr_t hitEntity = 0;
-	using LineOfSight = bool(__fastcall*)(const float*, const float*, void*, uintptr_t*,
-		bool, bool, bool, bool, bool, bool, bool, bool, uintptr_t, void*, float);
-	return reinterpret_cast<LineOfSight>(moduleBase + 0x10DCC90)(origin, end, contact,
-		&hitEntity, true, true, false, true, true, false, false, false, entity, nullptr, 0.0f);
-}
-
-static bool PlayerHasGroundContact(uintptr_t player, uintptr_t matrix)
-{
-	if ((*(DWORD*)(player + 0x20C) & 1) != 0) return true;
-	// Use the same foot height as CPed_ProcessEntityCollision (+1101260).
-	using FootHeight = float(__fastcall*)(uintptr_t);
-	const float height = reinterpret_cast<FootHeight>(moduleBase + 0x111AA70)(player);
-	if (!std::isfinite(height) || height <= 0.0f || height > 10.0f) return false;
-	float origin[3] = { *(float*)(matrix + 0x30), *(float*)(matrix + 0x34),
-		*(float*)(matrix + 0x38) };
-	alignas(16) float contact[20] = {};
-	const bool hit = TraceFlightGround(player, origin, origin[2] - height - 0.10f, contact);
-	return hit && std::isfinite(contact[2]) && std::isfinite(contact[6]) &&
-		contact[6] >= 0.5f && origin[2] - height - contact[2] <= 0.10f &&
-		*(float*)(player + 0x104) <= 0.0f;
-}
-
-void PlayerFly_Function()
-{
-	const uintptr_t player = Get_Player_Object2();
-	const uintptr_t matrix = player ? (player + 8) : 0;
-	if (!matrix || GetOccupiedPlayerVehicle())
-	{
-		ReleaseFlightGravity(playerFlightGravity);
-		playerFlightMovementEntity = 0;
-		playerFlightMovementApplied = false;
-		return;
-	}
-	if (playerFlightMovementEntity != player)
-	{
-		playerFlightMovementEntity = player;
-		playerFlightMovementApplied = false;
-	}
-	const FlyControllerInput controller = GetFlyControllerInput();
-	const float speed = GetFlightSpeed(playerSpeed);
-	float forwardX, forwardY;
-	GetFlightCameraHeading(forwardX, forwardY);
-	const bool keyboardForward = (GetAsyncKeyState(VK_LSHIFT) & 0x8000) != 0;
-	const float x = controller.move ? controller.stickX : 0.0f;
-	const float y = (keyboardForward ? 1.0f : 0.0f) + (controller.move ? controller.stickY : 0.0f);
-	const float directionX = forwardX * y + forwardY * x;
-	const float directionY = forwardY * y - forwardX * x;
-	const bool moving = pSpeed_Flag && (directionX != 0.0f || directionY != 0.0f);
-	const bool up = pFly_Flag && ((GetAsyncKeyState(VK_SPACE) & 0x8000) || controller.ascend);
-	const bool down = pFly_Flag && ((GetAsyncKeyState(VK_CAPITAL) & 0x8000) || controller.descend);
-	const bool grounded = PlayerHasGroundContact(player, matrix);
-	if (!pFly_Flag)
-		ReleaseFlightGravity(playerFlightGravity);
-	else if (grounded && !up)
-	{
-		// Retain native standing and gravity for horizontal movement on the floor.
-		// Only ascent leaves standing; releasing movement on ground stops sliding.
-		ReleaseFlightGravity(playerFlightGravity);
-		*(float*)(player + 0x104) = (*(DWORD*)(player + 0x20C) & 1) ? 0.0f : -0.02f;
-	}
-	else
-	{
-		if (!HoldFlightGravity(playerFlightGravity, player)) return;
-		if (up) *(DWORD*)(player + 0x20C) &= ~1u;
-		const float flySpeed = GetFlightSpeed(playerSpeed);
-		*(float*)(player + 0x104) = up ? flySpeed : (down ? -flySpeed : 0.0f);
-	}
-	if (moving)
-	{
-		SetFlightHorizontalVelocity(player, speed, directionX, directionY);
-		// CPed_UpdatePosition (+121CEB0) constructs forward=(-sin(h),cos(h)).
-		// Keep current/target headings and the collision/render matrix in agreement.
-		const float heading = std::atan2(-directionX, directionY);
-		*(float*)(player + 0x504) = heading;
-		*(float*)(player + 0x508) = heading;
-		SetLevelVehicleHeading(matrix, directionX, directionY);
-	}
-	else if ((!grounded && pSpeed_Flag) || playerFlightMovementApplied)
-	{
-		// Releasing Speed movement stops momentum without another A press.
-		SetFlightHorizontalVelocity(player, 0.0f, 0.0f, 0.0f);
-	}
-	playerFlightMovementApplied = moving;
-}
-
-using PlayerProcessControl = void(__fastcall*)(uintptr_t);
-static PlayerProcessControl originalPlayerProcessControl = nullptr;
-
-static void __fastcall FlightPlayerProcessControl(uintptr_t entity)
-{
-	originalPlayerProcessControl(entity);
-	// Native control updates standing/tasks first. Set flight velocity afterwards,
-	// before world collision, including when a stationary ped skips collision.
-	if (!Detach_ImGui.load() && (pFly_Flag || pSpeed_Flag || playerFlightMovementApplied) &&
-		entity == Get_Player_Object2())
-		PlayerFly_Function();
-}
-
-struct ControllerVehicleFlightState
-{
-	uintptr_t vehicle = 0;
-	bool hovering = false;
-	bool landed = false;
-	bool descending = false;
-	float lastZ = 0.0f;
-	ULONGLONG descentBlockedSince = 0;
-};
-
-static ControllerVehicleFlightState controllerVehicleFlight;
-
-static void ResetControllerVehicleFlight()
-{
-	controllerVehicleFlyActive = false;
-	ReleaseFlightGravity(vehicleFlightGravity);
-	controllerVehicleFlight = {};
-}
-
-static void SetLevelVehicleHeading(uintptr_t matrix, float forwardX, float forwardY)
-{
-	const float length = std::sqrt(forwardX * forwardX + forwardY * forwardY);
-	if (!std::isfinite(length))
-		return;
-	if (length < 0.0001f)
-	{
-		// A car pointing vertically has no usable horizontal forward vector.
-		forwardX = 0.0f;
-		forwardY = 1.0f;
-	}
-	else
-	{
-		forwardX /= length;
-		forwardY /= length;
-	}
-	// Verified in CPhysical_ApplyTurnSpeed (ViceCity.exe+10B8CB0):
-	// matrix +0 = right, +10 = forward, +20 = up; preserve row padding/flags.
-	*(float*)(matrix + 0x00) = forwardY;
-	*(float*)(matrix + 0x04) = -forwardX;
-	*(float*)(matrix + 0x08) = 0.0f;
-	*(float*)(matrix + 0x10) = forwardX;
-	*(float*)(matrix + 0x14) = forwardY;
-	*(float*)(matrix + 0x18) = 0.0f;
-	*(float*)(matrix + 0x20) = 0.0f;
-	*(float*)(matrix + 0x24) = 0.0f;
-	*(float*)(matrix + 0x28) = 1.0f;
-}
-
-static bool VehicleHasWheelContact(uintptr_t vehicle)
-{
-	// CAutomobile vtable and previous suspension compression verified in
-	// CAutomobile constructor / ProcessControl, then sampled through CE.
-	// Restrict these subclass fields to the verified automobile layout.
-	if (*(uintptr_t*)vehicle != moduleBase + 0x40F74C0) return false;
-	int supportedWheels = 0;
-	for (int i = 0; i < 4; ++i)
-	{
-		const float compression = *(float*)(vehicle + 0x644 + i * sizeof(float));
-		if (std::isfinite(compression) && compression >= -0.25f && compression < 0.999f)
-			++supportedWheels;
-	}
-	return supportedWheels >= 2;
-}
-
-static float GetVehicleDescentSpeed(uintptr_t vehicle, uintptr_t matrix, float speed)
-{
-	// Native CEntity_GetColModel; bounding-box min Z verified against collision code.
-	using GetColModel = uintptr_t(__fastcall*)(uintptr_t);
-	const uintptr_t colModel = ((GetColModel)(moduleBase + 0x1097B60))(vehicle);
-	if (!colModel) return speed;
-	const float minZ = *(float*)(colModel + 0x18);
-	if (!std::isfinite(minZ) || minZ > 0.0f || minZ < -10.0f) return speed;
-	const float timeStep = *(float*)(moduleBase + 0x4DEF5B0);
-	if (!std::isfinite(timeStep) || timeStep <= 0.0f) return speed;
-	// Brake only within the final few units; allow for wheels below the body.
-	const float approach = 1.0f + speed * timeStep * 2.0f;
-	float origin[3] = { *(float*)(matrix + 0x30), *(float*)(matrix + 0x34),
-		*(float*)(matrix + 0x38) };
-	alignas(16) float contact[20] = {};
-	const bool hit = TraceFlightGround(vehicle, origin,
-		origin[2] + minZ - 0.35f - approach, contact);
-	// Upward-facing surfaces only: a wall must not trigger landing braking.
-	if (!hit || !std::isfinite(contact[2]) || contact[6] < 0.5f) return speed;
-	const float clearance = origin[2] + minZ - 0.35f - contact[2];
-	if (clearance >= approach) return speed;
-	const float touchdownSpeed = speed < 0.06f ? speed : 0.06f;
-	const float ratio = clearance > 0.0f ? clearance / approach : 0.0f;
-	return touchdownSpeed + (speed - touchdownSpeed) * ratio;
-}
-
-static uintptr_t vehicleSpeedMovementEntity = 0;
-static bool vehicleSpeedMovementApplied = false;
-
-static void VehicleSpeed_Function()
-{
-	const uintptr_t vehicle = GetOccupiedPlayerVehicle();
-	const uintptr_t matrix = vehicle ? (vehicle + 8) : 0;
-	if (!matrix)
-	{
-		vehicleSpeedMovementEntity = 0;
-		vehicleSpeedMovementApplied = false;
-		return;
-	}
-	if (vehicleSpeedMovementEntity != vehicle)
-	{
-		vehicleSpeedMovementEntity = vehicle;
-		vehicleSpeedMovementApplied = false;
-	}
-	const FlyControllerInput controller = GetFlyControllerInput();
-	const bool keyboardForward = (GetAsyncKeyState(VK_LSHIFT) & 0x8000) != 0;
-	const float x = controller.move ? controller.stickX : 0.0f;
-	const float y = (keyboardForward ? 1.0f : 0.0f) + (controller.move ? controller.stickY : 0.0f);
-	const bool moving = vSpeed_Flag && (x != 0.0f || y != 0.0f);
-	if (moving)
-	{
-		float forwardX, forwardY;
-		GetFlightCameraHeading(forwardX, forwardY);
-		const float directionX = forwardX * y + forwardY * x;
-		const float directionY = forwardY * y - forwardX * x;
-		SetFlightHorizontalVelocity(vehicle, GetFlightSpeed(vehicleSpeed), directionX, directionY);
-		// Horizontal steering belongs to Speed, independently of hover/Fly.
-		SetLevelVehicleHeading(matrix, directionX, directionY);
-		*(float*)(vehicle + 0x108) = 0.0f;
-		*(float*)(vehicle + 0x10C) = 0.0f;
-		*(float*)(vehicle + 0x110) = 0.0f;
-	}
-	else if (vehicleSpeedMovementApplied || (vSpeed_Flag && controllerVehicleFlyActive))
-		SetFlightHorizontalVelocity(vehicle, 0.0f, 0.0f, 0.0f);
-	vehicleSpeedMovementApplied = moving;
-}
-
-void VehicleFly_Function()
-{
-	const uintptr_t vehicle = GetOccupiedPlayerVehicle();
-	const uintptr_t matrix = vehicle ? (vehicle + 8) : 0;
-	if (!matrix)
-	{
-		ResetControllerVehicleFlight(); // Exited: restore gravity on the old car.
-		return;
-	}
-	const float z = *(float*)(matrix + 0x38);
-	if (controllerVehicleFlight.vehicle != vehicle ||
-		(controllerVehicleFlight.hovering && vehicleFlightGravity.entity != vehicle))
-	{
-		ResetControllerVehicleFlight();
-		controllerVehicleFlight.vehicle = vehicle;
-		controllerVehicleFlight.lastZ = z;
-	}
-	const FlyControllerInput controller = GetFlyControllerInput();
-	const bool up = (GetAsyncKeyState(VK_SPACE) & 0x8000) || (controller.move && controller.ascend);
-	const bool down = (GetAsyncKeyState(VK_CAPITAL) & 0x8000) || (controller.move && controller.descend);
-	bool groundContact = VehicleHasWheelContact(vehicle);
-	// Other vehicle types: confirm that native collision stopped descent,
-	// rather than treating every wall contact as a landing.
-	const bool blockedDown = controllerVehicleFlight.descending &&
-		(*(DWORD*)(vehicle + 0x6C) & 0x200) &&
-		std::fabs(z - controllerVehicleFlight.lastZ) < 0.01f &&
-		std::fabs(*(float*)(vehicle + 0x104)) < 0.02f;
-	const ULONGLONG now = GetTickCount64();
-	if (blockedDown)
-	{
-		if (!controllerVehicleFlight.descentBlockedSince)
-			controllerVehicleFlight.descentBlockedSince = now;
-		groundContact |= now - controllerVehicleFlight.descentBlockedSince >= 120;
-	}
-	else controllerVehicleFlight.descentBlockedSince = 0;
-	controllerVehicleFlight.lastZ = z;
-	if (down && !up && groundContact)
-	{
-		controllerVehicleFlight.hovering = false;
-		controllerVehicleFlight.landed = true;
-		controllerVehicleFlight.descending = false;
-		controllerVehicleFlyActive = false;
-		ReleaseFlightGravity(vehicleFlightGravity);
-		return; // Held D-pad Down cannot repeatedly force a grounded car down.
-	}
-	if (up)
-	{
-		controllerVehicleFlight.landed = false;
-		controllerVehicleFlight.hovering = true;
-	}
-	if (controllerVehicleFlight.landed && down && !up)
-	{
-		controllerVehicleFlyActive = false;
-		ReleaseFlightGravity(vehicleFlightGravity);
-		return;
-	}
-	controllerVehicleFlyActive = up || controllerVehicleFlight.hovering ||
-		(down && !controllerVehicleFlight.landed);
-	if (!controllerVehicleFlyActive)
-	{
-		ReleaseFlightGravity(vehicleFlightGravity);
-		controllerVehicleFlight.descending = false;
-		return; // Normal grounded driving when no flight input is held.
-	}
-	if (!HoldFlightGravity(vehicleFlightGravity, vehicle))
-	{
-		controllerVehicleFlyActive = false;
-		return;
-	}
-	const float speed = GetFlightSpeed(vehicleSpeed);
-	const float directionX = *(float*)(vehicle + 0xFC);
-	const float directionY = *(float*)(vehicle + 0x100);
-	if (vSpeed_Flag && directionX * directionX + directionY * directionY > 0.0001f)
-		SetLevelVehicleHeading(matrix, directionX, directionY);
-	else SetLevelVehicleHeading(matrix, *(float*)(matrix + 0x10), *(float*)(matrix + 0x14));
-	// Use the selected vertical speed until the ground is close.
-	const float downSpeed = down && !up ? GetVehicleDescentSpeed(vehicle, matrix, speed) : speed;
-	*(float*)(vehicle + 0x104) = up ? speed : (down ? -downSpeed : 0.0f);
-	controllerVehicleFlight.descending = down && !up;
 }
 
 uintptr_t Get_Player_Object()  // player+vehicle (shared)
@@ -2131,10 +1692,13 @@ void SetupGameHooks()
 }
 
 // ImGui event handling | message handling | allows interaction with the window's message loop
-WNDPROC oWndProc;
+
 extern LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
-LRESULT __stdcall WndProc(const HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+LRESULT CALLBACK WndProc(const HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR subclassId, DWORD_PTR subclassData)
 {
+	if (Flight::HandleCleanupMessage(uMsg)) return 0;
+	if (!TrainerMenuInput::Ready()) return DefSubclassProc(hWnd, uMsg, wParam, lParam);
+	if (Detach_ImGui) return DefSubclassProc(hWnd, uMsg, wParam, lParam);
 	static bool ctrlKeyPressed = false;
 	static bool F2Pressed = false;
 	static bool F3Pressed = false;
@@ -2219,7 +1783,7 @@ LRESULT __stdcall WndProc(const HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPar
 				{
 					ctrlKeyPressed = true;
 				}
-				else if (ctrlKeyPressed)
+				else if (ctrlKeyPressed && !disableAllHotkeys.load())
 				{
 					if (wParam == VK_F2)
 					{
@@ -2276,7 +1840,7 @@ LRESULT __stdcall WndProc(const HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPar
 		}
 	}
 
-	const auto result = CallWindowProc(oWndProc, hWnd, uMsg, wParam, lParam);
+	const auto result = DefSubclassProc(hWnd, uMsg, wParam, lParam);
 	return result;
 }
 
@@ -2297,12 +1861,82 @@ LRESULT __stdcall WndProc(const HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPar
 //}
 
 // to align ImGui text
-void align_text(const char* text, float width_avail, float padding = 0)
+enum class TextAlignment { BeginTab, Hotkey, BeginChildren, EndChildren, EndTab };
+
+// One helper aligns every row and tab to the widest shortcut in the entire menu.
+static void align_text(const char* text = nullptr,
+    TextAlignment operation = TextAlignment::Hotkey)
 {
-	ImVec2 size = ImGui::CalcTextSize(text);
-	ImGui::SameLine(((width_avail / 1.1f) - (size.x / 1.1f)) + padding);
-	ImGui::Text(text);
+    static float hotkeyStartX = 0.0f;
+    static float controlOffset = 0.0f;
+    static float childOffset = 0.0f;
+    static float childIndent = 0.0f;
+    if (operation == TextAlignment::BeginTab)
+    {
+        hotkeyStartX = ImGui::GetCursorPosX();
+        childOffset = 0.0f;
+        // 2.1 four-space tab stops: 30% less than the previous three-tab indent.
+        constexpr float childIndentTabs = 2.1f;
+        childIndent = std::ceil(ImGui::CalcTextSize("    ").x * childIndentTabs);
+        const char* menuHotkeys[] = {
+            "Ctrl+Alt+Home",
+            "Ctrl+F2",
+            "Ctrl+F3",
+            "Ctrl+F4",
+            "Ctrl+F5",
+            "F6",
+            "F7",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+        };
+        float width = 0.0f;
+        for (const char* hotkey : menuHotkeys)
+            width = (std::max)(width, ImGui::CalcTextSize(hotkey).x);
+        const float gap = (std::max)(ImGui::GetStyle().ItemSpacing.x * 2.0f, ImGui::GetFontSize() * 0.65f);
+        controlOffset = width > 0.0f ? std::ceil(width + gap) : 0.0f;
+        // Native trees and explicit checkbox expansions use the same indentation.
+        ImGui::PushStyleVar(ImGuiStyleVar_IndentSpacing, childIndent);
+        if (controlOffset > 0.0f)
+            ImGui::Indent(controlOffset);
+        return;
+    }
+    if (operation == TextAlignment::BeginChildren)
+    {
+        childOffset += childIndent;
+        ImGui::Indent(childIndent);
+        return;
+    }
+    if (operation == TextAlignment::EndChildren)
+    {
+        ImGui::Unindent(childIndent);
+        childOffset -= childIndent;
+        return;
+    }
+    if (operation == TextAlignment::EndTab)
+    {
+        if (controlOffset > 0.0f)
+            ImGui::Unindent(controlOffset);
+        ImGui::PopStyleVar();
+        return;
+    }
+    if (text && text[0])
+    {
+        const float controlStartX = ImGui::GetCursorPosX();
+        ImGui::SetCursorPosX(hotkeyStartX);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(text);
+        ImGui::SameLine(controlStartX);
+    }
 }
+
 
 static void HelpMarker(const char* desc)
 {
@@ -2340,6 +1974,37 @@ int primary_material_counter{};
 int secondary_material_counter{};
 int veh_colorchange_counter{};
 
+static void ResetCheatFlags()
+{
+	Godmode_flag = false;
+	ohk_flag = false;
+	stamina_flag = false;
+	wanted_flag = false;
+	timer1_flag = false;
+	time_Flag = false;
+	ammo_flag = false;
+	pSpeed_Flag = false;
+	pFly_Flag = false;
+	vSpeed_Flag = false;
+	vFly_Flag = false;
+	vehicleHP_flag = false;
+	toggle10 = false;
+	vehicle_flag = false;
+}
+
+static void CancelPendingCheatActions()
+{
+	giveweapon_counter = 0;
+	giveweapon_counter2 = 0;
+	giveweapon_counter3 = 0;
+	giveweapon_counter4 = 0;
+	spawnvehicle_counter = 0;
+	primary_material_counter = 0;
+	secondary_material_counter = 0;
+	veh_colorchange_counter = 0;
+}
+
+
 // Prepares for rendering | initializes ImGui | intercept rendering calls, handle ImGui rendering
 bool init = false;
 
@@ -2373,37 +2038,53 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 
 
 
-			oWndProc = (WNDPROC)TRAINER_LOG_WIN32("SetWindowLongPtr", SetWindowLongPtr(window, GWLP_WNDPROC, (LONG_PTR)WndProc));
+            if (!TrainerWindowHook::Install(window, dll_handle, WndProc))
+            {
+                if (p_context) { p_context->Release(); p_context = nullptr; }
+                if (p_device) { p_device->Release(); p_device = nullptr; }
+                return p_present(p_swap_chain, sync_interval, flags);
+            }
 			ImGui::CreateContext();
 			ImGuiIO& io = ImGui::GetIO();
 			fontManager.LoadFont(io);
 			io.ConfigFlags = ImGuiConfigFlags_NoMouseCursorChange | ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
 
-			TRAINER_LOG_BOOL("ImGui_ImplWin32_Init", ImGui_ImplWin32_Init(window));
-			TRAINER_LOG_BOOL("ImGui_ImplDX11_Init", ImGui_ImplDX11_Init(p_device, p_context));
+			const bool menuPlatformReady = TRAINER_LOG_BOOL("ImGui_ImplWin32_Init", ImGui_ImplWin32_Init(window));
+			const bool menuRendererReady = TRAINER_LOG_BOOL("ImGui_ImplDX11_Init", ImGui_ImplDX11_Init(p_device, p_context));
 			init = true;
+            TrainerMenuInput::SetReady(menuPlatformReady && menuRendererReady);
 			TrainerLog::Write("ImGui renderer initialization completed; window valid=%s.", IsWindow(window) ? "yes" : "no");
 			TrainerLog::Flush();
 		}
 		else
 			return TRAINER_LOG_STATUS("Original Present", p_present(p_swap_chain, sync_interval, flags));
 	}
+    if (!TrainerMenuInput::Ready()) return p_present(p_swap_chain, sync_interval, flags);
 	
-	// Hotkeys //
-	if (GetAsyncKeyState(VK_INSERT) & 0x8000) {
-		if (!insertLast) {
-			show = !show;
-			TrainerLog::Menu(show);
-			insertLast = true;
-		}
+	// Always available, including while cheat hotkeys are disabled.
+	static bool disableHotkeysChordLast = false;
+	const bool disableHotkeysChordDown =
+		(GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0 &&
+		(GetAsyncKeyState(VK_MENU) & 0x8000) != 0 &&
+		(GetAsyncKeyState(VK_HOME) & 0x8000) != 0;
+	if (disableHotkeysChordDown && !disableHotkeysChordLast)
+	{
+		const bool disabled = !disableAllHotkeys.load();
+		disableAllHotkeys.store(disabled);
+		PlayToggleSound(disabled);
 	}
-	else {
-		insertLast = false;
+	disableHotkeysChordLast = disableHotkeysChordDown;
+
+	// Hotkeys //
+	if (TrainerMenuInput::Pressed())
+	{
+		show = !show;
+		TrainerLog::Menu(show);
 	}
 		
 	if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
 	{
-		if (GetAsyncKeyState(VK_NUMPAD0) & 0x8000) {
+		if (!disableAllHotkeys.load() && (GetAsyncKeyState(VK_NUMPAD0) & 0x8000)) {
 			if (!num0Last) {
 				Godmode_flag = !Godmode_flag;  // Godmode hotkey
 
@@ -2421,7 +2102,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 
 	if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
 	{
-		if (GetAsyncKeyState(VK_NUMPAD1) & 0x8000) {
+		if (!disableAllHotkeys.load() && (GetAsyncKeyState(VK_NUMPAD1) & 0x8000)) {
 			if (!num1Last) {
 				ohk_flag = !ohk_flag;  // Super Damage / One Hit Kill hotkey
 
@@ -2449,7 +2130,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 
 	if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
 	{
-		if (GetAsyncKeyState(VK_NUMPAD2) & 0x8000) {
+		if (!disableAllHotkeys.load() && (GetAsyncKeyState(VK_NUMPAD2) & 0x8000)) {
 			if (!num2Last) {
 				uintptr_t stamina_ptr = mem::FindAddress(moduleBase + 0x4E2A628, { 0x8AC });
 				if (stamina_ptr)  // check if null ptr
@@ -2484,7 +2165,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 
 	if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
 	{
-		if (GetAsyncKeyState(VK_NUMPAD3) & 0x8000) {
+		if (!disableAllHotkeys.load() && (GetAsyncKeyState(VK_NUMPAD3) & 0x8000)) {
 			if (!num3Last) {
 				uintptr_t wanted_level_ptr = mem::FindAddress(moduleBase + 0x4E2A628, { 0x898, 0x20 });  // Wanted Level stars
 				uintptr_t chaos_meter_ptr = mem::FindAddress(moduleBase + 0x4E2A628, { 0x898, 0x0 });  // Chaos Meter
@@ -2510,7 +2191,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 
 	if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
 	{
-		if (GetAsyncKeyState(VK_NUMPAD4) & 0x8000) {
+		if (!disableAllHotkeys.load() && (GetAsyncKeyState(VK_NUMPAD4) & 0x8000)) {
 			if (!num4Last) {
 				timer1_flag = !timer1_flag;  // Freeze Mission Timer hotkey
 
@@ -2528,7 +2209,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 
 	if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
 	{
-		if (GetAsyncKeyState(VK_NUMPAD5) & 0x8000) {
+		if (!disableAllHotkeys.load() && (GetAsyncKeyState(VK_NUMPAD5) & 0x8000)) {
 			if (!num5Last) {
 				ammo_flag = !ammo_flag;  // Infinite Ammo hotkey
 
@@ -2546,7 +2227,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 
 	if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
 	{
-		if (GetAsyncKeyState(VK_NUMPAD6) & 0x8000) {
+		if (!disableAllHotkeys.load() && (GetAsyncKeyState(VK_NUMPAD6) & 0x8000)) {
 			if (!num6Last) {
 				pSpeed_Flag = !pSpeed_Flag;  // Player Speed hotkey
 
@@ -2564,7 +2245,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 
 	if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
 	{
-		if (GetAsyncKeyState(VK_NUMPAD7) & 0x8000) {
+		if (!disableAllHotkeys.load() && (GetAsyncKeyState(VK_NUMPAD7) & 0x8000)) {
 			if (!num7Last) {
 				vSpeed_Flag = !vSpeed_Flag;  // Vehicle Speed hotkey
 
@@ -2582,7 +2263,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 
 	if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
 	{
-		if (GetAsyncKeyState(VK_NUMPAD8) & 0x8000) {
+		if (!disableAllHotkeys.load() && (GetAsyncKeyState(VK_NUMPAD8) & 0x8000)) {
 			if (!num8Last) {
 				Repair_Vehicle();  // Repair Vehicle hotkey
 
@@ -2628,7 +2309,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 
 	if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
 	{
-		if (GetAsyncKeyState(VK_NUMPAD9) & 0x8000) {
+		if (!disableAllHotkeys.load() && (GetAsyncKeyState(VK_NUMPAD9) & 0x8000)) {
 			if (!num9Last) {
 				uintptr_t vehicleHP_ptr = mem::FindAddress(moduleBase + 0x5247A80, { 0x320 });
 				if (vehicleHP_ptr)
@@ -2652,7 +2333,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 	
 	if (time_Flag)
 	{
-		if (GetAsyncKeyState(VK_F6) & 0x8000) {
+		if (!disableAllHotkeys.load() && (GetAsyncKeyState(VK_F6) & 0x8000)) {
 			if (!f6Last) {
 				increase_Time_Of_Day();  // Increase Time hotkey
 
@@ -2663,7 +2344,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 		else {
 			f6Last = false;
 		}
-		if (GetAsyncKeyState(VK_F7) & 0x8000) {
+		if (!disableAllHotkeys.load() && (GetAsyncKeyState(VK_F7) & 0x8000)) {
 			if (!f7Last) {
 				decrease_Time_Of_Day();  // Increase Time hotkey
 
@@ -2726,7 +2407,10 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 	}
 
 	ImGui::NewFrame();
-	if (TrainerNavigation::ShouldToggleMenu(window))
+    // Flight cleanup can wait for simulation while paused. Release input
+    // immediately so the game can resume and finish cleanup.
+    if (Detach_ImGui.load()) show = false;
+	if (!Detach_ImGui.load() && TrainerNavigation::ShouldToggleMenu(window))
 	{
 	    show = !show;
 	    TrainerLog::Menu(show);
@@ -2754,11 +2438,12 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 			{
 				if (ImGui::BeginTabItem("Main"))
 				{
+					align_text(nullptr, TextAlignment::BeginTab);
+					align_text("Numpad 0");
 					if (ImGui::Checkbox("Godmode", &Godmode_flag))
 					{
 						PlayToggleSound(Godmode_flag);
 					}
-					align_text("Numpad 0", ImGui::GetContentRegionAvail().x);
 					
 					uintptr_t health_ptr = mem::FindAddress(moduleBase + 0x4E2A628, { 0x4E4 });
 					uintptr_t armor_ptr = mem::FindAddress(moduleBase + 0x4E2A628, { 0x4E8 });
@@ -2786,13 +2471,14 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 						}
 					}
 
+					align_text("Numpad 1");
 					if (ImGui::Checkbox("Super Damage/One Hit Kill", &ohk_flag))
 					{
 						PlayToggleSound(ohk_flag);
 					}
-					align_text("Numpad 1", ImGui::GetContentRegionAvail().x);
 
 					uintptr_t stamina_ptr = mem::FindAddress(moduleBase + 0x4E2A628, { 0x8AC });
+					align_text("Numpad 2");
 					if (ImGui::Checkbox("Infinite Stamina", &stamina_flag))
 					{
 						if (stamina_ptr)
@@ -2802,10 +2488,10 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 
 						PlayToggleSound(stamina_flag);
 					}
-					align_text("Numpad 2", ImGui::GetContentRegionAvail().x);
 																									
 					uintptr_t wanted_level_ptr = mem::FindAddress(moduleBase + 0x4E2A628, { 0x898, 0x20 });  // Wanted Level Stars
 					uintptr_t chaos_meter_ptr = mem::FindAddress(moduleBase + 0x4E2A628, { 0x898, 0x0 });  // Chaos Meter
+					align_text("Numpad 3");
 					if (ImGui::Checkbox("Wanted Level", &wanted_flag))
 					{
 						if (wanted_level_ptr && chaos_meter_ptr)
@@ -2832,13 +2518,12 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 						ImGui::SameLine();
 						HelpMarker("Check the box to freeze Wanted Level. Note: If cops don't come after you (act aloof) at first, then attack them or do some sort of crime for it to take effect");
 					}
-					align_text("Numpad 3", ImGui::GetContentRegionAvail().x);
 										
+					align_text("Numpad 4");
 					if (ImGui::Checkbox("Freeze Mission Timer", &timer1_flag))
 					{
 						PlayToggleSound(timer1_flag);
 					}
-					align_text("Numpad 4", ImGui::GetContentRegionAvail().x);
 
 					if (ImGui::Checkbox("Change Time of Day", &time_Flag))
 					{
@@ -2848,19 +2533,26 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 					HelpMarker("F6: Increase Time\nF7: Reverse Time\nDon't recommend going higher than 23 hours or lower than 0 hours.");
 					if (time_Flag)
 					{
-						if (ImGui::Button("+", ImVec2(130.0f * scale, 50.0f * scale)))
+						align_text(nullptr, TextAlignment::BeginChildren);
+						align_text("F6");
+						if (ImGui::Button("+", ImVec2(ImGui::GetFrameHeight(), ImGui::GetFrameHeight())))
 						{
 							increase_Time_Of_Day();
 
 							PlaySoundA(MAKEINTRESOURCEA(102), dll_handle, SND_RESOURCE | SND_ASYNC);
 						}
-						ImGui::SameLine();
-						if (ImGui::Button("-", ImVec2(130.0f * scale, 50.0f * scale)))
+						ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+						ImGui::TextUnformatted("Fast Forward Time");
+						align_text("F7");
+						if (ImGui::Button("-", ImVec2(ImGui::GetFrameHeight(), ImGui::GetFrameHeight())))
 						{
 							decrease_Time_Of_Day();
 
 							PlaySoundA(MAKEINTRESOURCEA(102), dll_handle, SND_RESOURCE | SND_ASYNC);
 						}
+						ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+						ImGui::TextUnformatted("Reverse Time");
+						align_text(nullptr, TextAlignment::EndChildren);
 					}
 
 					int* money_ptr = reinterpret_cast<int*>(moduleBase + 0x5247B80);
@@ -2888,18 +2580,20 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 						PlaySoundA(MAKEINTRESOURCEA(102), dll_handle, SND_RESOURCE | SND_ASYNC);
 					}
 
+					align_text(nullptr, TextAlignment::EndTab);
 					ImGui::EndTabItem();
 				}
 
 				if (ImGui::BeginTabItem("Weapon"))
 				{
+					align_text(nullptr, TextAlignment::BeginTab);
+					align_text("Numpad 5");
 					if (ImGui::Checkbox("Infinite Ammo & No Reload", &ammo_flag))
 					{
 						PlayToggleSound(ammo_flag);
 					}
 					ImGui::SameLine();
 					HelpMarker("Make sure you have at least 1 ammo in your weapon when you use this");
-					align_text("Numpad 5", ImGui::GetContentRegionAvail().x);
 
 					static const char* items2[] = { "Brass Knuckles", "Screwdriver", "Golf Club", "Night Stick", "Knife",
 						"Baseball Bat", "Hammer", "Meat Cleaver", "Machete", "Katana", "Chainsaw", "Grenade", "Remote Detonation Grenades",
@@ -2911,11 +2605,15 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 					ImGui::SetNextItemWidth(450.0f * scale);
 					if (ImGui::BeginCombo("Select an option", items2[selectedWeapon]))
 					{
+						static ImGuiTextFilter weaponFilter;
+						weaponFilter.Draw("Search Weapons");
+						ImGui::Separator();
 						bool is_selected = false;
 
 						for (int i = 0; i < IM_ARRAYSIZE(items2); ++i)
 						{
 							is_selected = false;
+							if (!weaponFilter.PassFilter(items2[i])) continue;
 
 							if (i == (int)selectedWeapon)
 								is_selected = true;
@@ -2928,8 +2626,6 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 								}
 							}
 
-							if (is_selected)
-								ImGui::SetItemDefaultFocus();
 						}
 
 						ImGui::EndCombo();
@@ -2965,45 +2661,53 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 						PlaySoundA(MAKEINTRESOURCEA(102), dll_handle, SND_RESOURCE | SND_ASYNC);
 					}
 
+					align_text(nullptr, TextAlignment::EndTab);
 					ImGui::EndTabItem();
 				}
 
 				if (ImGui::BeginTabItem("Fly/Teleport"))
 				{
+					align_text(nullptr, TextAlignment::BeginTab);
+					align_text("Numpad 6");
 					if (ImGui::Checkbox("Player Speed", &pSpeed_Flag))
 						PlayToggleSound(pSpeed_Flag);
 					ImGui::SameLine();
 					HelpMarker("Horizontal movement. Enable Player Fly separately to float and move vertically.\n\nKeyboard:\nhold Left Shift and control direction with mouse\nT - Speed up\nG - Slow down\n\nController:\nhold A and control direction with left stick");
-					align_text("Numpad 6", ImGui::GetContentRegionAvail().x);
 					if (ImGui::Checkbox("Player Fly", &pFly_Flag))
 						PlayToggleSound(pFly_Flag);
 					ImGui::SameLine();
-					HelpMarker("Float and move vertically. Enable Player Speed separately for horizontal movement.\n\nKeyboard:\nSpace - Upwards\nCaps Lock - Downwards\nT - Speed up\nG - Slow down\n\nController:\nRB - Upwards\nD-pad down - Downwards");
+					HelpMarker("Float and move vertically. Enable Player Speed separately for horizontal movement.\n\nKeyboard:\nSpacebar - Upwards\nCaps Lock - Downwards\nT - Speed up\nG - Slow down\n\nController:\nRB - Upwards\nD-pad down - Downwards");
 					if (pSpeed_Flag || pFly_Flag)
 					{
+						align_text(nullptr, TextAlignment::BeginChildren);
 						ImGui::Text("Player Speed Modifier");
 						ImGui::SameLine();
 						ImGui::SetNextItemWidth(400.0f * scale);
 						ImGui::SliderFloat("##PlayerSpeedSlider", &playerSpeed, 0.05f, 3.0f, "%.2f");
+						align_text(nullptr, TextAlignment::EndChildren);
 					}
 
+					align_text("Numpad 7");
 					if (ImGui::Checkbox("Vehicle Speed", &vSpeed_Flag))
 						PlayToggleSound(vSpeed_Flag);
 					ImGui::SameLine();
-					HelpMarker("Horizontal movement. Enable Vehicle Fly separately to float and move vertically.\n\nKeyboard:\nhold Left Shift and control direction with mouse\nT - Speed up\nG - Slow down\n\nController:\nhold A and control direction with left stick");
-					align_text("Numpad 7", ImGui::GetContentRegionAvail().x);
+					HelpMarker("Horizontal movement. Enable Vehicle Fly separately to float and move vertically. Move the controller's left stick gently for slower movement, or push it farther for faster movement.\n\nKeyboard:\nhold Left Shift and control direction with mouse\nT - Speed up\nG - Slow down\n\nController:\nhold A and control direction with left stick");
 					if (ImGui::Checkbox("Vehicle Fly", &vFly_Flag))
 						PlayToggleSound(vFly_Flag);
 					ImGui::SameLine();
-					HelpMarker("Float and move vertically. Enable Vehicle Speed separately for horizontal movement.\n\nKeyboard:\nSpace - Upwards\nCaps Lock - Downwards\nT - Speed up\nG - Slow down\n\nController:\nhold A with RB to go upwards\nhold A with D-pad down to go downwards");
+					HelpMarker("Float and move vertically. Enable Vehicle Speed separately for horizontal movement.\n\nKeyboard:\nSpacebar - Upwards\nCaps Lock - Downwards\nT - Speed up\nG - Slow down\n\nController:\nhold A with RB to go upwards\nhold A with D-pad down to go downwards");
 					if (vSpeed_Flag || vFly_Flag)
 					{
+						align_text(nullptr, TextAlignment::BeginChildren);
 						ImGui::Text("Vehicle Speed Modifier");
 						ImGui::SameLine();
 						ImGui::SetNextItemWidth(400.0f * scale);
 						ImGui::SliderFloat("##VehicleSpeedSlider", &vehicleSpeed, 0.05f, 3.0f, "%.2f");
+						align_text(nullptr, TextAlignment::EndChildren);
 					}
 
+					ImGui::NewLine();
+					align_text("Ctrl+F2");
 					if (ImGui::Button("Save Location"))
 					{
 						SaveLocation();
@@ -3012,8 +2716,8 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 					}
 					ImGui::SameLine();
 					HelpMarker("Works for vehicle too");
-					align_text("Ctrl+F2", ImGui::GetContentRegionAvail().x);
 
+					align_text("Ctrl+F3");
 					if (ImGui::Button("Teleport to Saved Location"))
 					{
 						LoadLocation();
@@ -3022,8 +2726,8 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 					}
 					ImGui::SameLine();
 					HelpMarker("Works for vehicle too.\nNote: If you're going to use this with vehicle, then I suggest lifting your vehicle in air a bit (with Fly/No Clip) before doing so, otherwise your vehicle might flip upon teleport");
-					align_text("Ctrl+F3", ImGui::GetContentRegionAvail().x);
 
+					align_text("Ctrl+F4");
 					if (ImGui::Button("Undo Teleport"))
 					{
 						UndoLocation();
@@ -3032,8 +2736,8 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 					}
 					ImGui::SameLine();
 					HelpMarker("Works for vehicle too.\nNote: If you're going to use this with vehicle, then I suggest lifting your vehicle in air a bit (with Fly/No Clip) before doing so, otherwise your vehicle might flip upon teleport");
-					align_text("Ctrl+F4", ImGui::GetContentRegionAvail().x);
 
+					align_text("Ctrl+F5");
 					if (ImGui::Button("Teleport to Waypoint"))
 					{
 						WaypointTeleport();
@@ -3042,7 +2746,6 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 					}
 					ImGui::SameLine();
 					HelpMarker("Works for vehicle too.\nNote: If you're going to use this with vehicle, then I suggest lifting your vehicle in air a bit (with Fly/No Clip) before doing so, otherwise your vehicle might flip upon teleport");
-					align_text("Ctrl+F5", ImGui::GetContentRegionAvail().x);
 
 					ImGui::NewLine();
 					if (ImGui::TreeNode("Coordinates"))
@@ -3054,17 +2757,17 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 							float* playerY_ptr = reinterpret_cast<float*>(playerObj + 0x3C);
 							float* playerZ_ptr = reinterpret_cast<float*>(playerObj + 0x40);
 							ImGui::SetNextItemWidth(150.0f * scale);
-							if (ImGui::InputFloat("Player X", playerX_ptr, 0.0f, 0.0f, "%.2f", ImGuiInputTextFlags_EnterReturnsTrue))
+							if (InputCoordinateOnEnter("Player X", playerX_ptr))
 							{
 								PlaySoundA(MAKEINTRESOURCEA(102), dll_handle, SND_RESOURCE | SND_ASYNC);
 							}
 							ImGui::SetNextItemWidth(150.0f * scale);
-							if (ImGui::InputFloat("Player Y", playerY_ptr, 0.0f, 0.0f, "%.2f", ImGuiInputTextFlags_EnterReturnsTrue))
+							if (InputCoordinateOnEnter("Player Y", playerY_ptr))
 							{
 								PlaySoundA(MAKEINTRESOURCEA(102), dll_handle, SND_RESOURCE | SND_ASYNC);
 							}
 							ImGui::SetNextItemWidth(150.0f * scale);
-							if (ImGui::InputFloat("Player Z", playerZ_ptr, 0.0f, 0.0f, "%.2f", ImGuiInputTextFlags_EnterReturnsTrue))
+							if (InputCoordinateOnEnter("Player Z", playerZ_ptr))
 							{
 								PlaySoundA(MAKEINTRESOURCEA(102), dll_handle, SND_RESOURCE | SND_ASYNC);
 							}
@@ -3080,11 +2783,11 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 								float* waypointY_ptr = reinterpret_cast<float*>(waypointBase + 0x05244C90);
 								float* waypointZ_ptr = reinterpret_cast<float*>(waypointBase + 0x05244C94);
 								ImGui::SetNextItemWidth(150.0f * scale);
-								ImGui::InputFloat("Waypoint X", waypointX_ptr, 0.0f, 0.0f, "%.2f", ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_ReadOnly);
+								InputCoordinateOnEnter("Waypoint X", waypointX_ptr);
 								ImGui::SetNextItemWidth(150.0f * scale);
-								ImGui::InputFloat("Waypoint Y", waypointY_ptr, 0.0f, 0.0f, "%.2f", ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_ReadOnly);
+								InputCoordinateOnEnter("Waypoint Y", waypointY_ptr);
 								ImGui::SetNextItemWidth(150.0f * scale);
-								ImGui::InputFloat("Waypoint Z", waypointZ_ptr, 0.0f, 0.0f, "%.2f", ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_ReadOnly);
+								InputCoordinateOnEnter("Waypoint Z", waypointZ_ptr);
 							}
 						}
 
@@ -3136,11 +2839,14 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 					ImGui::SameLine();
 					HelpMarker("You will have to collect the current pickup in order to proceed to the next one. For example: without passing the current Rampage, you will not be able to teleport to the next one.");
 
+					align_text(nullptr, TextAlignment::EndTab);
 					ImGui::EndTabItem();
 				}
 				
 				if (ImGui::BeginTabItem("Vehicle"))
 				{
+					align_text(nullptr, TextAlignment::BeginTab);
+					align_text("Numpad 8");
 					if (ImGui::Button("Repair Vehicle"))
 					{
 						Repair_Vehicle();
@@ -3149,9 +2855,9 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 					}
 					ImGui::SameLine();
 					HelpMarker("This will fix any cosmetic and functional damage to your current vehicle. It will not work if you've exited your vehicle. Press button or hotkey for it to restore Car/Bike tires as well");
-					align_text("Numpad 8", ImGui::GetContentRegionAvail().x);
 					
 					uintptr_t vehicleHP_ptr = mem::FindAddress(moduleBase + 0x5247A80, { 0x320 });
+					align_text("Numpad 9");
 					if (ImGui::Checkbox("Infinite Vehicle Health", &vehicleHP_flag))
 					{
 						if (vehicleHP_ptr)
@@ -3174,7 +2880,6 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 					}
 					ImGui::SameLine();
 					HelpMarker("This works for your current vehicle. It will not work if you've exited your vehicle. Check the box to freeze Vehicle Health and restore Car/Bike tires");
-					align_text("Numpad 9", ImGui::GetContentRegionAvail().x);
 
 					if (ImGui::Checkbox("Can't Fall Off Bike", &toggle10))
 					{
@@ -3199,10 +2904,15 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 					ImGui::SameLine();
 					HelpMarker("Enter a vehicle then pick your color");
 
+					// Compact RGB fields, sized for three-digit values at the current font size.
+					const float vehicleColorWidth = 3.0f * (ImGui::CalcTextSize("R: 255").x + ImGui::GetStyle().FramePadding.x * 2.0f)
+					    + ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x * 3.0f;
+					ImGui::SetNextItemWidth(vehicleColorWidth);
 					if (ImGui::ColorEdit3("Primary Color Picker", (float*)&primary_color))
 					{
 						primary_material_counter++;
 					}
+					ImGui::SetNextItemWidth(vehicleColorWidth);
 					if (ImGui::ColorEdit3("Secondary Color Picker", (float*)&secondary_color))
 					{
 						secondary_material_counter++;
@@ -3248,8 +2958,6 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 								bool is_selected = (selectedItem4 == n);
 								if (ImGui::Selectable(items4[n], is_selected))
 									selectedItem4 = n;
-								if (is_selected)
-									ImGui::SetItemDefaultFocus();
 							}
 						}
 						ImGui::EndCombo();
@@ -3265,6 +2973,7 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 						PlaySoundA(MAKEINTRESOURCEA(102), dll_handle, SND_RESOURCE | SND_ASYNC);
 					}
 
+					align_text(nullptr, TextAlignment::EndTab);
 					ImGui::EndTabItem();
 				}
 
@@ -3275,8 +2984,26 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 				}*/
 				if (ImGui::BeginTabItem("Misc"))
 				{
+					align_text(nullptr, TextAlignment::BeginTab);
+					if (ImGui::Button("Deactivate all cheats"))
+					{
+						ResetCheatFlags();
+						deactivateAllCheatsRequested.store(true);
+						PlayToggleSound(false);
+					}
+					align_text("Ctrl+Alt+Home");
+					bool hotkeysDisabled = disableAllHotkeys.load();
+					if (ImGui::Checkbox("Disable all hotkeys", &hotkeysDisabled))
+					{
+						disableAllHotkeys.store(hotkeysDisabled);
+						PlayToggleSound(hotkeysDisabled);
+					}
+					ImGui::SameLine();
+                    HelpMarker("Blocks cheat toggle and action shortcuts. Enabled cheats remain active, including movement controls. Ctrl+Alt+Home always toggles this setting. Menu toggle and unload remain available.");
+                    ImGui::NewLine();
 					fontManager.FontCombo(dll_handle);
 					fontManager.ColorControls(dll_handle);
+					align_text(nullptr, TextAlignment::EndTab);
 					ImGui::EndTabItem();
 				}
 
@@ -3309,33 +3036,24 @@ static long __stdcall detour_present(IDXGISwapChain* p_swap_chain, UINT sync_int
 	mainRenderTargetView = nullptr;
 
 	const auto result = TRAINER_LOG_STATUS("Original Present", p_present(p_swap_chain, sync_interval, flags));
-	if (Detach_ImGui.load() && flightCleanupComplete.load())
-		Shutdown();
+	if (Detach_ImGui.load())
+    {
+        if (Flight::FinishCleanupIfIdle()) Shutdown();
+        else Flight::RequestCleanup(window);
+    }
 	return result;
 }
 
 void OrderStuff()
 {
-	if (Detach_ImGui)
+	// Engine state and native reference cleanup must be handled on this thread.
+	if (deactivateAllCheatsRequested.exchange(false) || Detach_ImGui.load())
 	{
-		ReleaseFlightGravity(playerFlightGravity);
-		ResetControllerVehicleFlight();
-		flightCleanupComplete.store(true);
-		return;
+		ResetCheatFlags();
+		CancelPendingCheatActions();
+		if (!Detach_ImGui.load()) Flight::DeactivateOnGameThread();
 	}
-	static ULONGLONG lastFlightUpdate = 0;
-	const ULONGLONG flightNow = GetTickCount64();
-	if (flightNow - lastFlightUpdate >= 8)
-	{
-		lastFlightUpdate = flightNow;
-		if (!pFly_Flag)
-		{
-			ReleaseFlightGravity(playerFlightGravity);
-		}
-		VehicleSpeed_Function();
-		if (vFly_Flag) VehicleFly_Function();
-		else ResetControllerVehicleFlight();
-	}
+	if (!Flight::UpdateOnGameThread()) return;
 
 	if (giveweapon_counter > 0)
 	{
@@ -3431,13 +3149,24 @@ HRESULT WINAPI detour_resizebuffers(IDXGISwapChain* swapchain, UINT BufferCount,
 DWORD __stdcall EjectThread(LPVOID lpParameter)
 {
 	Sleep(750);
+    TrainerWindowHook::WaitForCallbacks();
 	TrainerLog::Close();
+    TrainerRenderGate::WaitForCalls();
+    if (MH_Uninitialize() != MH_OK) return 0;
     FreeLibraryAndExitThread(dll_handle, 0);
 	return 0;
 }
 
 void Shutdown()
 {
+    // Remove only our subclass, on the window thread, before teardown begins.
+    if (!TrainerWindowHook::Remove()) return;
+	static std::atomic<bool> shutdownStarted{ false };
+	if (shutdownStarted.exchange(true)) return;
+	// Flight cleanup has completed on the game thread before hooks are removed.
+	ResetCheatFlags();
+	CancelPendingCheatActions();
+	deactivateAllCheatsRequested.store(false);
     TrainerLog::Write("Shutdown requested; restoring trainer hooks and rendering state.");
     TrainerLog::Flush();
 	fontManager.SaveConfiguration();
@@ -3446,9 +3175,7 @@ void Shutdown()
 		return;
 	}
 	TrainerInputCapture::Shutdown();
-	if (TRAINER_LOG_STATUS("MH_Uninitialize", MH_Uninitialize()) != MH_OK) {
-		return;
-	}
+	TrainerRenderGate::RetireAll();
 			
 			// Restore bytes back when uninjecting cheat //
 
@@ -3496,6 +3223,7 @@ void Shutdown()
 	uintptr_t module_address10 = moduleBase + 0x11BDC49;
 	setmemory_back((void*)module_address10, (BYTE*)"\xC6\x44\x24\x28\x00\x4C\x8B\xCE\xBA\x27\x00\x00\x00\xC6\x44\x24\x20\x00", 18);
 	
+	TrainerMenuInput::SetReady(false);
 	ImGui_ImplDX11_Shutdown();
 	ImGui_ImplWin32_Shutdown();
 	ImGui::DestroyContext();
@@ -3512,7 +3240,7 @@ void Shutdown()
 	p_device->Release();
 	p_device = nullptr; }
 
-	TRAINER_LOG_WIN32("SetWindowLongPtr", SetWindowLongPtr(window, GWLP_WNDPROC, (LONG_PTR)(oWndProc)));
+
 	CreateThread(0, 0, EjectThread, 0, 0, 0);
 }
 
@@ -3542,17 +3270,15 @@ int WINAPI main()
 		return 1;
 	}
 
-	if (TRAINER_LOG_STATUS("MH_CreateHook detour_present", MH_CreateHook(reinterpret_cast<void**>(p_present_target), &detour_present, reinterpret_cast<void**>(&p_present))) != MH_OK) {
+	if (TRAINER_LOG_STATUS("MH_CreateHook detour_present", MH_CreateHook(reinterpret_cast<void**>(p_present_target), TrainerRenderGate::Create(reinterpret_cast<void*>(p_present_target), reinterpret_cast<void*>(&detour_present), 3), reinterpret_cast<void**>(&p_present))) != MH_OK) {
 		return 1;
 	}
 
-	if (TRAINER_LOG_STATUS("MH_CreateHook detour_resizebuffers", MH_CreateHook(reinterpret_cast<void**>(p_resizebuffers_target), &detour_resizebuffers, reinterpret_cast<void**>(&p_resizebuffers))) != MH_OK) {  // new
+	if (TRAINER_LOG_STATUS("MH_CreateHook detour_resizebuffers", MH_CreateHook(reinterpret_cast<void**>(p_resizebuffers_target), TrainerRenderGate::Create(reinterpret_cast<void*>(p_resizebuffers_target), reinterpret_cast<void*>(&detour_resizebuffers), 6), reinterpret_cast<void**>(&p_resizebuffers))) != MH_OK) {  // new
 		return 1;
 	}
 
-	if (TRAINER_LOG_STATUS("MH_CreateHook FlightPlayerProcessControl",
-		MH_CreateHook((void*)(moduleBase + 0x1150FF0), &FlightPlayerProcessControl,
-			reinterpret_cast<void**>(&originalPlayerProcessControl))) != MH_OK)
+	if (!Flight::CreatePlayerControlHook())
 		return 1;
 
 	SetupGameHooks();

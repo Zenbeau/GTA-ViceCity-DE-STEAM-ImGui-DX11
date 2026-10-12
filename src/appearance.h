@@ -112,7 +112,10 @@ public:
 
     int PushStyleColors() const noexcept {
         ImGui::PushStyleColor(ImGuiCol_Text, accentColor);
-        ImGui::PushStyleColor(ImGuiCol_TitleBgActive, ScaledColor(darkNeutralColor, 1.0f, 180.0f / 255.0f));
+        const ImVec4 titleBackground = ScaledColor(darkNeutralColor, 1.0f, 1.0f - menuTransparency);
+        ImGui::PushStyleColor(ImGuiCol_TitleBg, titleBackground);
+        ImGui::PushStyleColor(ImGuiCol_TitleBgActive, titleBackground);
+        ImGui::PushStyleColor(ImGuiCol_TitleBgCollapsed, titleBackground);
         ImGui::PushStyleColor(ImGuiCol_WindowBg, ScaledColor(windowBackgroundColor, 1.0f, 1.0f - menuTransparency));
         ImGui::PushStyleColor(ImGuiCol_PopupBg, ScaledColor(windowBackgroundColor, 1.0f, 1.0f - menuTransparency));
         ImGui::PushStyleColor(ImGuiCol_CheckMark, accentColor);
@@ -134,7 +137,7 @@ public:
         ImGui::PushStyleColor(ImGuiCol_ResizeGrip, ScaledColor(accentColor, 0.60f, 180.0f / 255.0f));
         ImGui::PushStyleColor(ImGuiCol_ResizeGripActive, ScaledColor(darkNeutralColor, 1.0f, 180.0f / 255.0f));
         ImGui::PushStyleColor(ImGuiCol_ResizeGripHovered, ScaledColor(hoverNeutralColor, 1.0f, 180.0f / 255.0f));
-        return 23;
+        return 25;
     }
 
 private:
